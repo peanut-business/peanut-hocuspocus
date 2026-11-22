@@ -28,7 +28,7 @@ BASE_URL=https://app.example.com/adminapi/internal/collaboration
 SERVICE_SECRET='应用提供的至少32字节服务认证密钥'
 ```
 
-现有签名协议仍要求应用提供`INSTANCE_ID`、`SERVICE_INSTANCE_ID`、`KEY_ID`，写在同一份`.env`中。完整应用配套配置应已填好这些身份；不能省略、猜测或重启时重新生成。简化手工填写不等于删除身份校验。旧Code配置发布器仍生成旧变量及目录，采用本版本前须由应用owner更新直接消费者，或依据相同配对值准备新`.env`；旧文件不能直接当作新配置。
+签名协议还要求同一份 `.env` 提供 `INSTANCE_ID`、`SERVICE_INSTANCE_ID` 和 `KEY_ID`。当前 Code 的 `server/docker/scripts/configure-collaboration.py` 可以把配对参数写到所选 `service_root/.env`，并同步应用侧的对应配置。由应用部署者准备该环境的配对值，服务重启沿用原值。
 
 Compose读取`.env`注入环境，运行容器不挂整个仓库或`.env`文件。固定镜像、UID/GID33、内部端口80、只读权限和健康检查写在Compose中。默认网络由Compose自动创建，无需填写网络名。读取配置即监听，不执行全局注册、prepare、activate或主动配对探测。
 
@@ -67,8 +67,6 @@ docker compose logs -f collaboration
 
 默认发布`127.0.0.1:1234`，容器内`0.0.0.0:80`。只读挂载`dist/`、`node_modules/`、`package.json`和`config/`到`/app`，执行`dist/src/main.js`。源码变化先构建再重启；环境变量或挂载变化需重新创建容器。运行时不安装依赖、不下载源码、不编译。旧容器不会因仓库文件变化自动采用新配置。
 
-从 Peanut 工作区根执行 `make hocuspocus` 可把这次编译产物直接写入 `Release/peanut-hocuspocus/dist/`。在本仓根以 `HOCUSPOCUS_DIST_DIR=../Release/peanut-hocuspocus/dist docker compose up -d` 选用该目录，挂载目标仍为容器内 `/app/dist`。独立检出、原生 `pnpm start` 和制包使用本仓默认 `dist/`。
-
 ## 无源码发行与服务器
 
 源码固定、干净并通过真实的`pnpm build`入口完成构建及对应资格检查后：
@@ -82,6 +80,16 @@ npm run package -- /absolute/new-release-directory
 服务器解压后，用固定工具链执行`pnpm install --prod --frozen-lockfile --ignore-scripts`准备目标平台的生产依赖，再放入应用提供的完整`.env`，通过相同的Compose启动。依赖准备也可在官方Node容器中完成，服务启动不暗中执行这一步。服务器不需要源码、tsconfig或TypeScript编译。文件摘要不冒充构建来源证明或业务资格，正式采用仍须对应的固定构建回执。
 
 打包器仅核对必需编译文件、内容清单和source map限制，不用编译文本片段推断构建是否对应当前源码；`manifest.json`的`build_provenance`明确为`not_attested_by_packager`。固定源码与真实构建回执的对应关系由发行资格保留。
+
+开发和生产各有独立的项目目录、Compose 实例和 `.env`。两套环境沿用同一份 Compose 和配置字段，以各自的 PHP 后端和协作身份配对。制品与实例配置的关系如下。
+
+| 文件 | 来源与用途 |
+| --- | --- |
+| `dist/` | 开发目录由 `pnpm build` 生成；生产目录从固定归档解压。容器只读挂载到 `/app/dist`。 |
+| `package.json`、`pnpm-lock.yaml`、`node_modules/` | 清单和锁随包交付。服务器按锁准备生产依赖，Compose 从该部署目录只读挂载依赖。 |
+| `config/api.json` | 随包交付的 API 路由表，列出相对于 `BASE_URL` 的默认路径，由程序读取。 |
+| `compose.yaml`、`docker/*.example.yaml` | 随包交付的运行编排与可选 CA、外部网络配置。 |
+| `.env` | 实例私有文件，由应用提供同环境的后端地址、服务身份和配对密钥，端口由部署者选定。Compose 注入环境变量。私有 CA 文件按需要单独提供。 |
 
 ## 高级选项
 
