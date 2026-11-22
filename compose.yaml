@@ -13,7 +13,7 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-1234}:80"
     volumes:
       - type: bind
-        source: ./dist
+        source: ${HOCUSPOCUS_DIST_DIR:-./dist}
         target: /app/dist
         read_only: true
         bind: {create_host_path: false}

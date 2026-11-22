@@ -67,6 +67,8 @@ docker compose logs -f collaboration
 
 默认发布`127.0.0.1:1234`，容器内`0.0.0.0:80`。只读挂载`dist/`、`node_modules/`、`package.json`和`config/`到`/app`，执行`dist/src/main.js`。源码变化先构建再重启；环境变量或挂载变化需重新创建容器。运行时不安装依赖、不下载源码、不编译。旧容器不会因仓库文件变化自动采用新配置。
 
+从 Peanut 工作区根执行 `make hocuspocus` 可把这次编译产物直接写入 `Release/peanut-hocuspocus/dist/`。在本仓根以 `HOCUSPOCUS_DIST_DIR=../Release/peanut-hocuspocus/dist docker compose up -d` 选用该目录，挂载目标仍为容器内 `/app/dist`。独立检出、原生 `pnpm start` 和制包使用本仓默认 `dist/`。
+
 ## 无源码发行与服务器
 
 源码固定、干净并通过真实的`pnpm build`入口完成构建及对应资格检查后：
