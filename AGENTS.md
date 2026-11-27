@@ -1,6 +1,10 @@
 # peanut-hocuspocus
 
-独立 Hocuspocus 实时协作服务。日常集成分支为 dev，源码在功能 worktree 修改；保留他人修改，不改 main/tag 或升级依赖。
+**最高研发基准条款：Core 提供底层依赖、Scaffold 提供通用底座、Module 应用开发并发行共用能力、业务应用基于脚手架安装模块后实现业务。**
+
+本服务是 Module 协作能力调用的技术运行依赖，不建立另一套 Document 业务所有权；具体业务权限、版本和持久化合同由 Module/业务应用的既有受权接口承担。任何下位规则不得以协作服务实现替代官方 Module 作者或业务 APP。
+
+独立 Hocuspocus 实时协作服务。日常集成分支为 dev，普通串行修改直接在原 dev 工作树完成；只有真实并发冲突或明确的隔离资格要求时才另开 worktree。保留他人修改，不改 main/tag 或无关依赖。
 
 使用本项目 package.json、pnpm-lock.yaml 和固定官方 Node 22.23.2 镜像。认证、文档加载、实际保存、文件引用与版本业务通过显式 BASE_URL 对应的受认证 HTTP/HTTPS 接口完成；不要求后端同机或共用 Docker 网络，不自动降级 HTTPS。禁止导入、挂载或执行应用 PHP/前端源码，禁止直接连接业务数据库。
 
