@@ -24,7 +24,7 @@ peanut-hocuspocus/
 从应用取得配套配置，保存为根目录`.env`并设为0600。部署者主要确认：
 
 ```dotenv
-BASE_URL=https://app.example.com/adminapi/internal/collaboration
+BASE_URL=https://app.example.com/adminapi/v1/internal/collaboration
 SERVICE_SECRET='应用提供的至少32字节服务认证密钥'
 ```
 
@@ -48,7 +48,7 @@ Compose读取`.env`注入环境，运行容器不挂整个仓库或`.env`文件�
 | 保存目标准备 | `v1/target/prepare` |
 | 保存目标操作 | `v1/target` |
 
-例如`https://app.example.com/adminapi/internal/collaboration`加`v1/authorize`得到`/adminapi/internal/collaboration/v1/authorize`。基地址末尾规范为一个`/`，接口路径开头的`/`被移除。使用URL解析器拼接，不替换`https://`中的斜杠；只允许已知操作和受限相对路径，禁止换域名、查询参数或通过`..`越出基路径。请求和响应签名使用实际请求的完整pathname；覆盖地址不改变请求体、签名、权限或保存协议，后端必须支持对应路径。
+例如`https://app.example.com/adminapi/v1/internal/collaboration`加`v1/authorize`得到`/adminapi/v1/internal/collaboration/v1/authorize`。基地址末尾规范为一个`/`，接口路径开头的`/`被移除。使用URL解析器拼接，不替换`https://`中的斜杠；只允许已知操作和受限相对路径，禁止换域名、查询参数或通过`..`越出基路径。请求和响应签名使用实际请求的完整pathname；覆盖地址不改变请求体、签名、权限或保存协议，后端必须支持对应路径。
 
 `api.json`是公开路由配置，可使用符号链接、硬链接及标准部署权限；读取目标须为1–65536字节普通文件，内容仍须通过UTF-8、JSON、动作集合及路径校验。它不携带服务密钥，也不应用私有CA的信任锚文件限制。
 
