@@ -227,43 +227,14 @@ export class CollaborationRuntime {
         } catch (error) {
           throw new Error(this.code(error));
         }
-        if (this.stopping) throw new Error('SERVICE_STOPPING');
-        assertAuth(
-          auth,
-          payload.documentName,
-          php.config.instanceId,
-          php.holderKey
-        );
-        this.assertGrantNotInvalidated(auth);
-        if (this.fences.get(auth.room_key)?.active)
-          throw new Error('DOCUMENT_BARRIER');
-        let state = this.states.get(payload.documentName);
-        if (!state) {
-          if (this.states.size >= 1000)
-            throw new Error('CONNECTION_UNAVAILABLE');
-          this.targetRecordUnloadedAt.delete(payload.documentName);
-          state = {
-            auth,
-            document: null,
-            stateSeq: 0,
-            baselineSha: '',
-            progress: 0,
-            stored: null,
-            capture: null,
-            sources: new Map(),
-            references: new Set(),
-            requests: this.targetRecords.get(payload.documentName) ?? new Map(),
-            blocked: false,
-            dirty: false,
-            pendingBytes: 0,
-            changes: [],
-            changeBytes: 0,
-            reservedChangeBytes: 0,
-          };
-          this.states.set(payload.documentName, state);
+        this.assertRoomAdmission(payload.documentName, auth);
+        // The transport can close before the SDK creates a document. Only a
+        // real load has a matching unload hook to release the room state.
+        const state = this.states.get(payload.documentName);
+        if (state) {
+          this.sameRoom(state, auth);
+          if (state.blocked) throw new Error('ROOM_RECOVERY_REQUIRED');
         }
-        this.sameRoom(state, auth);
-        if (state.blocked) throw new Error('ROOM_RECOVERY_REQUIRED');
         payload.connectionConfig.readOnly = auth.mode === 'read';
         return {
           auth,
@@ -276,19 +247,24 @@ export class CollaborationRuntime {
         throw new Error('FRESH_CONNECTION_REQUIRED');
       },
       onLoadDocument: async (payload) => {
-        const state = this.state(payload.documentName);
+        const business = this.businessLoads.get(payload.documentName);
+        let state: State | undefined;
         try {
-          const business = this.businessLoads.get(payload.documentName);
+          state = business
+            ? this.state(payload.documentName)
+            : this.beginRoomLoad(payload.documentName, payload.context.auth);
           if (business) this.loadBusinessBaseline(state, payload.document, business);
           else await this.load(state, payload.document, payload.context);
           state.lastProjection = project(payload.document);
           // Native update events run synchronously, before another connection can mutate
           // the document or replace verifiedUpdate. Async onChange hooks cannot journal frames.
+          const loadedState = state;
           payload.document.on('update', (update: Uint8Array, origin: unknown) =>
-            this.recordChange(state, payload.document, update, origin));
+            this.recordChange(loadedState, payload.document, update, origin));
         } catch (error) {
-          if (!state.capture && !state.dirty) {
-            this.states.delete(payload.documentName);
+          if (!state || (!state.capture && !state.dirty)) {
+            if (state && this.states.get(payload.documentName) === state)
+              this.states.delete(payload.documentName);
             payload.document.destroy();
           } else state.blocked = true;
           throw new Error(this.code(error));
@@ -564,6 +540,44 @@ export class CollaborationRuntime {
     if (!state) throw new Error('ROOM_AUTHORIZATION_REQUIRED');
     return state;
   }
+  private assertRoomAdmission(name: string, auth: ConnectionAuth): void {
+    if (this.stopping) throw new Error('SERVICE_STOPPING');
+    assertAuth(auth, name, this.php.config.instanceId, this.php.holderKey);
+    this.assertGrantNotInvalidated(auth);
+    if (this.fences.get(auth.room_key)?.active)
+      throw new Error('DOCUMENT_BARRIER');
+    // A recovery owns the previous epoch, never the newly issued one.
+    if (this.recoveries.has(`${auth.room_key}:${auth.lease_epoch}`))
+      throw new Error('ROOM_RECOVERY_REQUIRED');
+  }
+  private beginRoomLoad(name: string, auth: ConnectionAuth): State {
+    // The SDK deduplicates concurrent loads. Recheck admission after the
+    // transport handshake, before publishing any local state.
+    this.assertRoomAdmission(name, auth);
+    if (this.states.size >= 1000) throw new Error('CONNECTION_UNAVAILABLE');
+    if (this.states.has(name)) throw new Error('ROOM_RECOVERY_REQUIRED');
+    this.targetRecordUnloadedAt.delete(name);
+    const state: State = {
+      auth,
+      document: null,
+      stateSeq: 0,
+      baselineSha: '',
+      progress: 0,
+      stored: null,
+      capture: null,
+      sources: new Map(),
+      references: new Set(),
+      requests: this.targetRecords.get(name) ?? new Map(),
+      blocked: false,
+      dirty: false,
+      pendingBytes: 0,
+      changes: [],
+      changeBytes: 0,
+      reservedChangeBytes: 0,
+    };
+    this.states.set(name, state);
+    return state;
+  }
   private async authorize(
     ticket: string,
     name: string
@@ -590,12 +604,16 @@ export class CollaborationRuntime {
         throw new Error('PHP_RECOVERY_DETAILS_INVALID');
       const binding = details.binding as Binding;
       assertBinding(binding, name, this.php.config.instanceId);
-      if (
-        this.stopping ||
-        this.states.has(name) ||
-        this.fences.get(details.room_key)?.active
-      )
+      const local = this.states.get(name);
+      const barrier = this.fences.get(details.room_key)?.active;
+      const loading = this.server.hocuspocus.loadingDocuments.has(name);
+      if (this.stopping || local || barrier || loading) {
+        console.warn('[peanut-hocuspocus] room recovery deferred', {
+          stopping: this.stopping, barrier: !!barrier, loading,
+          retained: !!local, unconfirmed: !!(local?.dirty || local?.capture),
+        });
         throw new Error('ROOM_RECOVERY_REQUIRES_FRESH_PROCESS');
+      }
       const key = `${details.room_key}:${details.lease_epoch}`;
       let attempt = this.recoveries.get(key);
       if (!attempt) {

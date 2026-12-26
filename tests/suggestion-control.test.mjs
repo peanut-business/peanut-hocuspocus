@@ -89,10 +89,6 @@ test('loaded baseline drains at zero, renews presence and retains native custody
   const auth = { protocol: 2, binding, document_id: 3, room_key: drain.room_key, holder_key: php.holderKey,
     lease_epoch: 2, mode: 'write', member_id: 4, nickname: 'tester', connection_key: sha('connection'),
     authorization_revision: sha('grant'), lease_expires_at: Date.now() + 60000 };
-  const state = { auth, document: null, stateSeq: 9, baselineSha: apply.suggestion.baseline_binary_sha256,
-    progress: 0, stored: null, capture: null, sources: new Map(), references: new Set(), requests: new Map(),
-    blocked: false, dirty: false, pendingBytes: 0, changes: [], changeBytes: 0, reservedChangeBytes: 0 };
-  runtime.states.set('test:multi-tenant:1:3', state);
   php.call = async (endpoint) => {
     assert.equal(endpoint, 'load');
     return { binding, holder_key: php.holderKey, document_id: 3, lease_epoch: 2, state_seq: 9,
@@ -104,6 +100,7 @@ test('loaded baseline drains at zero, renews presence and retains native custody
     const context = { auth, checkedAt: Date.now(), nextRenewal: 0, renewing: true };
     const document = await runtime.server.hocuspocus.createDocument('test:multi-tenant:1:3', new Request('http://internal.invalid/'),
       'test', { readOnly: false, isAuthenticated: true }, context);
+    const state = runtime.states.get(document.name);
     let closed = 0;
     const connection = { context, document, readOnly: false, send: () => {}, sendStateless: () => {},
       close: () => { ++closed; document.removeConnection(connection); }, waitForPendingMessages: async () => {} };
@@ -152,10 +149,6 @@ test('native frame journal fixes each authenticated submitter and rejects unowne
   const auth = { protocol: 2, binding, document_id: 3, room_key: drain.room_key, holder_key: php.holderKey,
     lease_epoch: 2, mode: 'write', member_id: 4, nickname: 'tester', connection_key: sha('connection'),
     authorization_revision: sha('grant'), lease_expires_at: Date.now() + 60000 };
-  const state = { auth, document: null, stateSeq: 9, baselineSha: apply.suggestion.baseline_binary_sha256,
-    progress: 0, stored: null, capture: null, sources: new Map(), references: new Set(), requests: new Map(),
-    blocked: false, dirty: false, pendingBytes: 0, changes: [], changeBytes: 0, reservedChangeBytes: 0 };
-  runtime.states.set('test:multi-tenant:1:3', state);
   php.call = async (endpoint) => {
     assert.equal(endpoint, 'load');
     return { binding, holder_key: php.holderKey, document_id: 3, lease_epoch: 2, state_seq: 9,
@@ -167,6 +160,7 @@ test('native frame journal fixes each authenticated submitter and rejects unowne
       verifiedUpdate: { connection_key: auth.connection_key, authorization_revision: auth.authorization_revision, authorized_at_ms: Date.now() } };
     const document = await runtime.server.hocuspocus.createDocument('test:multi-tenant:1:3', new Request('http://internal.invalid/'),
       'test', { readOnly: false, isAuthenticated: true }, context);
+    const state = runtime.states.get(document.name);
     const connection = { context, document, readOnly: false, send: () => {}, sendStateless: () => {},
       close: () => document.removeConnection(connection), waitForPendingMessages: async () => {} };
     document.addConnection(connection);
