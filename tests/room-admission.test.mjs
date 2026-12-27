@@ -59,7 +59,7 @@ for (const phase of [0, 500]) {
     const { advance, runtime, context, checks, connect } = await renewalFixture(t, { phase });
     await connect();
     for (let round = 0; round < 2; round++) {
-      assert.equal(context.nextRenewal - Date.now(), 6000);
+      assert.equal(context.nextRenewal - Date.now(), round === 0 ? 6000 : 4000);
       const scan = Math.ceil(context.nextRenewal / 1000) * 1000;
       advance(scan - Date.now() - 1);
       assert.equal(checks.length, 0);
@@ -75,6 +75,36 @@ for (const phase of [0, 500]) {
     }
   });
 }
+
+test('a slow check only advances the next plan, never delaying a short lease', async t => {
+  const { advance, runtime, context, checks, connect } = await renewalFixture(t);
+  await connect();
+  for (const [duration, left, delay] of [
+    [2999, 14000, 5600],
+    [3000, 14357, 3742],
+    [1250, 14000, 5600],
+    [3541, 12000, 3500],
+    [3168, 6000, 2400],
+  ]) {
+    advance(Math.ceil(context.nextRenewal / 1000) * 1000 - Date.now() + duration);
+    assert.equal(checks.length, 1);
+    checks.shift().resolve({ ...context.auth, lease_expires_at: Date.now() + left });
+    await Promise.all(runtime.actions);
+    assert.equal(context.nextRenewal - Date.now(), delay, String(duration));
+  }
+});
+
+test('expiry before the next scan still rejects a fresh response', async t => {
+  const { advance, runtime, context, connection, checks, connect } = await renewalFixture(t, { phase: 500 });
+  const original = context.auth;
+  await connect();
+  advance(15000);
+  assert.ok(connection.document.hasConnection(connection));
+  checks[0].resolve({ ...original, lease_expires_at: Date.now() + 14000 });
+  await Promise.all(runtime.actions);
+  assert.equal(context.auth, original);
+  assert.equal(connection.document.hasConnection(connection), false);
+});
 
 test('slow registration renews immediately once and expiry discards a late success', async t => {
   const { advance, runtime, context, connection, checks, connect } = await renewalFixture(t, { load: 8250 });

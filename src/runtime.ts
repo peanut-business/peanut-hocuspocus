@@ -799,10 +799,12 @@ export class CollaborationRuntime {
     void promise.finally(() => this.actions.delete(promise)).catch(() => {});
     return promise;
   }
-  private renewalAt(auth: ConnectionAuth): number {
-    const now = Date.now();
+  private renewalAt(auth: ConnectionAuth, now = Date.now(), elapsed = 0): number {
     const delay = Math.floor((auth.lease_expires_at - now) * 0.4);
-    return now + Math.min(15000, Math.max(1000, delay));
+    const planned = Math.min(15000, Math.max(1000, delay));
+    // Shift by two scans after a slow check without cancelling differences in response times.
+    if (elapsed < 3000 || planned <= 3500) return now + planned;
+    return now + Math.max(3500, planned - 2000);
   }
   private roster(state: State): void {
     const members = new Map<number, { memberId: number; nickname: string }>();
@@ -1483,6 +1485,7 @@ export class CollaborationRuntime {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
       this.assertGrantNotInvalidated(original);
+      const startedAt = Date.now();
       const checked = await Promise.race([
         this.php.call<ConnectionAuth>('check', {
           connection_key: original.connection_key,
@@ -1515,9 +1518,12 @@ export class CollaborationRuntime {
       if (!connection.document.hasConnection(connection)) return;
       this.assertGrantNotInvalidated(original);
       this.assertGrantNotInvalidated(checked);
+      const now = Date.now();
+      if (original.lease_expires_at <= now)
+        throw new Error('CONNECTION_AUTHORIZATION_EXPIRED');
       context.auth = checked;
-      context.checkedAt = Date.now();
-      context.nextRenewal = this.renewalAt(checked);
+      context.checkedAt = now;
+      context.nextRenewal = this.renewalAt(checked, now, now - startedAt);
       this.roster(state);
     } catch (error) {
       this.connectionError(connection, this.code(error));
