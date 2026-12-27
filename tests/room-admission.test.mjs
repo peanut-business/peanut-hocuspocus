@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Connection, Document } from '@hocuspocus/server';
 import { CollaborationRuntime } from '../dist/src/runtime.js';
 import { PhpFailure } from '../dist/src/php-client.js';
 
@@ -20,6 +21,109 @@ function fixture() {
     error_code: 'RECOVERY_REQUIRED', binding, room_key, lease_epoch: 1 });
   return { auth, php, runtime, hooks, admit, expired };
 }
+
+async function renewalFixture(t, { phase = 0, load = 0 } = {}) {
+  const clock = t.mock.timers;
+  clock.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 100000 });
+  // A single large mock tick would run all scans at the end of the jump.
+  function advance(ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) clock.tick(Math.min(end - Date.now(), 1000 - Date.now() % 1000));
+  }
+  const { auth, php, runtime, hooks, admit } = fixture();
+  runtime.startMaintenance();
+  advance(phase);
+  auth.lease_expires_at = Date.now() + 15000;
+  const context = await admit();
+  const state = runtime.beginRoomLoad(documentName, auth);
+  advance(load);
+  const document = new Document(documentName);
+  state.document = document;
+  const connection = new Connection({ readyState: 1, send() {} }, new Request('http://internal.invalid/'),
+    document, 'test', context, true);
+  t.after(() => { connection.close(); document.destroy(); });
+  const checks = [];
+  php.call = (op, input) => {
+    assert.equal(op, 'check');
+    assert.deepEqual(input, { connection_key: auth.connection_key, mode: 'read' });
+    const check = Promise.withResolvers();
+    checks.push(check);
+    return check.promise;
+  };
+  const connect = () => hooks.connected({ documentName, connection, context });
+  return { advance, runtime, context, connection, checks, connect };
+}
+
+for (const phase of [0, 500]) {
+  test(`two 7001ms renewals stay within the old lease at scan phase ${phase}ms`, async t => {
+    const { advance, runtime, context, checks, connect } = await renewalFixture(t, { phase });
+    await connect();
+    for (let round = 0; round < 2; round++) {
+      assert.equal(context.nextRenewal - Date.now(), 6000);
+      const scan = Math.ceil(context.nextRenewal / 1000) * 1000;
+      advance(scan - Date.now() - 1);
+      assert.equal(checks.length, 0);
+      advance(1);
+      assert.equal(checks.length, 1);
+      advance(7001);
+      assert.equal(checks.length, 1);
+      assert.ok(Date.now() < context.auth.lease_expires_at);
+      const renewed = { ...context.auth, lease_expires_at: Date.now() + 15000 };
+      checks.shift().resolve(renewed);
+      await Promise.all(runtime.actions);
+      assert.equal(context.auth, renewed);
+    }
+  });
+}
+
+test('slow registration renews immediately once and expiry discards a late success', async t => {
+  const { advance, runtime, context, connection, checks, connect } = await renewalFixture(t, { load: 8250 });
+  const original = context.auth;
+  const roster = t.mock.method(runtime, 'roster');
+  await connect();
+  assert.equal(roster.mock.callCount(), 1);
+  assert.equal(checks.length, 1);
+  assert.throws(() => runtime.assertConnection(connection, true), /DOCUMENT_READONLY/);
+  advance(6750);
+  assert.equal(checks.length, 1);
+  assert.equal(connection.document.hasConnection(connection), false);
+  checks[0].resolve({ ...original, lease_expires_at: Date.now() + 15000 });
+  await Promise.all(runtime.actions);
+  assert.equal(context.auth, original);
+});
+
+for (const boundary of ['expiry', 'shutdown']) {
+  test(`no join roster or renewal on ${boundary} just after admission`, async t => {
+    const { runtime, context, connection, checks, connect } = await renewalFixture(t, { load: 14999 });
+    const roster = t.mock.method(runtime, 'roster');
+    const admit = runtime.assertConnection.bind(runtime);
+    runtime.assertConnection = (...args) => {
+      const state = admit(...args);
+      if (boundary === 'expiry') t.mock.timers.setTime(context.auth.lease_expires_at);
+      else runtime.stopping = true;
+      return state;
+    };
+    await connect();
+    assert.equal(connection.document.hasConnection(connection), boundary === 'shutdown');
+    assert.equal(checks.length, 0);
+    assert.equal(roster.mock.callCount(), 0);
+  });
+}
+
+test('a denied check closes the connection at registration', async t => {
+  const { runtime, connection, checks, connect } = await renewalFixture(t, { load: 6000 });
+  await connect();
+  checks[0].reject(new PhpFailure('ACCESS_DENIED', 403));
+  await Promise.all(runtime.actions);
+  assert.equal(connection.document.hasConnection(connection), false);
+});
+
+test('revocation during load prevents even an overdue check', async t => {
+  const { runtime, context, checks, connect } = await renewalFixture(t, { load: 8000 });
+  runtime.invalidatedGrants.set(runtime.invalidationTuple(1, context.auth), Date.now());
+  await assert.rejects(connect(), /CONNECTION_ACCESS_INVALIDATED/);
+  assert.equal(checks.length, 0);
+});
 
 test('a lost authentication reply leaves the room recoverable without an unload', async () => {
   const { auth, php, runtime, admit, expired } = fixture();

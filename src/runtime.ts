@@ -271,8 +271,10 @@ export class CollaborationRuntime {
         }
       },
       connected: async (payload) => {
-        this.assertConnection(payload.connection, false);
-        this.roster(this.state(payload.documentName));
+        const state = this.assertConnection(payload.connection, false);
+        // Loading can consume the renewal window before the SDK registers the connection.
+        if (!this.renewIfDue(state, payload.connection, Date.now())) return;
+        this.roster(state);
       },
       onDisconnect: async (payload) => {
         const state = this.states.get(payload.documentName);
@@ -798,13 +800,9 @@ export class CollaborationRuntime {
     return promise;
   }
   private renewalAt(auth: ConnectionAuth): number {
-    return (
-      Date.now() +
-      Math.min(
-        15000,
-        Math.max(1000, Math.floor((auth.lease_expires_at - Date.now()) / 2))
-      )
-    );
+    const now = Date.now();
+    const delay = Math.floor((auth.lease_expires_at - now) * 0.4);
+    return now + Math.min(15000, Math.max(1000, delay));
   }
   private roster(state: State): void {
     const members = new Map<number, { memberId: number; nickname: string }>();
@@ -1387,28 +1385,29 @@ export class CollaborationRuntime {
       this.states.forEach((state) => {
         state.document
           ?.getConnections()
-          .forEach((connection: Connection<Context>) => {
-            const context = connection.context;
-            if (context.auth.lease_expires_at <= now) {
-              this.connectionError(
-                connection,
-                'CONNECTION_AUTHORIZATION_EXPIRED'
-              );
-              return;
-            }
-            if (!context.renewing && context.nextRenewal <= now) {
-              context.renewing = true;
-              this.track(this.renew(state, connection)).catch((error) => {
-                console.error(
-                  '[peanut-hocuspocus] connection renewal failed:',
-                  error instanceof Error ? error.message : String(error)
-                );
-              });
-            }
-          });
+          .forEach((connection: Connection<Context>) => this.renewIfDue(state, connection, now));
       });
     }, 1000);
     this.maintenance.unref();
+  }
+
+  // False means the connection expired or the service is draining. Skip the join roster.
+  private renewIfDue(state: State, connection: Connection<Context>, now: number): boolean {
+    const context = connection.context;
+    if (context.auth.lease_expires_at <= now) {
+      this.connectionError(connection, 'CONNECTION_AUTHORIZATION_EXPIRED');
+      return false;
+    }
+    if (this.stopping) return false;
+    if (context.renewing || context.nextRenewal > now) return true;
+    context.renewing = true;
+    this.track(this.renew(state, connection)).catch((error) => {
+      console.error(
+        '[peanut-hocuspocus] connection renewal failed:',
+        error instanceof Error ? error.message : String(error)
+      );
+    });
+    return true;
   }
 
   pruneExpiredLedgers(now: number = Date.now()): void {
