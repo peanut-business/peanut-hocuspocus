@@ -59,8 +59,8 @@ for (const phase of [0, 500]) {
     const { advance, runtime, context, checks, connect } = await renewalFixture(t, { phase });
     await connect();
     for (let round = 0; round < 2; round++) {
-      assert.equal(context.nextRenewal - Date.now(), round === 0 ? 6000 : 4000);
-      const scan = Math.ceil(context.nextRenewal / 1000) * 1000;
+      assert.equal(context.nextRenewal - Date.now(), round === 0 ? 6000 : 3500);
+      const scan = round === 0 ? Math.ceil(context.nextRenewal / 1000) * 1000 : context.nextRenewal;
       advance(scan - Date.now() - 1);
       assert.equal(checks.length, 0);
       advance(1);
@@ -81,10 +81,11 @@ test('a slow check only advances the next plan, never delaying a short lease', a
   await connect();
   for (const [duration, left, delay] of [
     [2999, 14000, 5600],
-    [3000, 14357, 3742],
+    [3000, 14357, 3500],
     [1250, 14000, 5600],
     [3541, 12000, 3500],
     [3168, 6000, 2400],
+    [3000, 18000, 4200],
   ]) {
     advance(Math.ceil(context.nextRenewal / 1000) * 1000 - Date.now() + duration);
     assert.equal(checks.length, 1);
@@ -290,4 +291,39 @@ test('an old grant cannot join or evict a new epoch during load', async () => {
   release(new Error('LOAD_FAILED'));
   await assert.rejects(pending, /LOAD_FAILED/);
   assert.equal(runtime.states.size, 0);
+});
+
+for (const [first, outcome] of [[3000, 'success'], [3501, 'success'], [7001, 'success'],
+  [3500, 'success'], [3500, 'revoked'], [3500, 'disconnected'], [3500, 'expired']]) {
+  test(`${first}ms renewal followed by an 11047ms check: ${outcome}`, async t => {
+    const { advance, runtime, context, connection, checks, connect } = await renewalFixture(t);
+    await connect();
+    advance(6000 + first);
+    const original = { ...context.auth, lease_expires_at: Date.now() + 14900 };
+    checks.shift().resolve(original);
+    await Promise.all(runtime.actions);
+    advance(3500);
+    assert.equal(checks.length, 1);
+    if (outcome === 'revoked')
+      runtime.invalidatedGrants.set(runtime.invalidationTuple(1, original), Date.now());
+    if (outcome === 'disconnected') connection.close();
+    advance(outcome === 'expired' ? 11400 : 11047);
+    assert.equal(checks.length, 1);
+    const fresh = { ...original, lease_expires_at: Date.now() + 15000 };
+    checks.shift().resolve(fresh);
+    await Promise.all(runtime.actions);
+    assert.equal(context.auth, outcome === 'success' ? fresh : original);
+    assert.equal(connection.document.hasConnection(connection), outcome === 'success');
+  });
+}
+
+test('disconnect before the slow renewal timer prevents another check', async t => {
+  const { advance, runtime, context, connection, checks, connect } = await renewalFixture(t);
+  await connect();
+  advance(9501);
+  checks.shift().resolve({ ...context.auth, lease_expires_at: Date.now() + 14900 });
+  await Promise.all(runtime.actions);
+  connection.close();
+  advance(5000);
+  assert.equal(checks.length, 0);
 });

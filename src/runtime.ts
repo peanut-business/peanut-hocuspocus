@@ -802,9 +802,10 @@ export class CollaborationRuntime {
   private renewalAt(auth: ConnectionAuth, now = Date.now(), elapsed = 0): number {
     const delay = Math.floor((auth.lease_expires_at - now) * 0.4);
     const planned = Math.min(15000, Math.max(1000, delay));
-    // Shift by two scans after a slow check without cancelling differences in response times.
+    // Reserve one extra scan interval after a slow check.
+    // Keep the existing minimum spacing and never delay a shorter lease.
     if (elapsed < 3000 || planned <= 3500) return now + planned;
-    return now + Math.max(3500, planned - 2000);
+    return now + Math.max(3500, planned - 3000);
   }
   private roster(state: State): void {
     const members = new Map<number, { memberId: number; nickname: string }>();
@@ -1523,7 +1524,15 @@ export class CollaborationRuntime {
         throw new Error('CONNECTION_AUTHORIZATION_EXPIRED');
       context.auth = checked;
       context.checkedAt = now;
-      context.nextRenewal = this.renewalAt(checked, now, now - startedAt);
+      const elapsed = now - startedAt;
+      context.nextRenewal = this.renewalAt(checked, now, elapsed);
+      // Avoid up to a second of scan jitter only after a slow check.
+      if (elapsed >= 3000 && this.maintenance) {
+        setTimeout(() => {
+          if (this.maintenance && context.auth === checked && connection.document.hasConnection(connection))
+            this.renewIfDue(state, connection, Date.now());
+        }, context.nextRenewal - now).unref();
+      }
       this.roster(state);
     } catch (error) {
       this.connectionError(connection, this.code(error));
