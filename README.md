@@ -1,5 +1,7 @@
 # peanut-hocuspocus
 
+[本地 HTTPS 与 CaddyUI 配置](docs/https.md)
+
 独立的 Hocuspocus 实时协作服务，锁定 Hocuspocus4.6.0、Yjs13.6.32、官方Node22.23.2和pnpm9.15.6。通过配置的HTTP/HTTPS地址请求应用后端，不要求同机、同Compose或同Docker网络；不访问业务数据库、不挂应用源码，不另存一份文档数据。
 
 前端携带token和文档标识建立WebSocket，每个连接经后端验证身份及文档权限。首次加载持久化文档，后续成员同步活动房间；普通文本增量在HP合并广播，新增文件引用仍须授权。自动保存和手动保存沿用同一提交回执合同；保留授权续验、撤权、CAS、原请求重试、未保存保护和安全停止。广播成功不等于已保存。
